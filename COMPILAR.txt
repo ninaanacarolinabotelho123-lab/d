@@ -1,0 +1,11 @@
+Together Play - como compilar (precisa do toolchain ps2dev: ps2sdk + gsKit, e Python 3 com Pillow)
+
+  export PS2DEV=/caminho/do/ps2dev   PS2SDK=$PS2DEV/ps2sdk   GSKIT=$PS2DEV/gsKit
+  export PATH=$PATH:$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/iop/bin:$PS2DEV/dvp/bin:$PS2SDK/bin
+
+  python3 build_assets.py     # gera assets.h  (fonte Inter, circulos, icones)
+  python3 build_avatars.py    # gera avatars.h (as 24 fotos de perfil)
+  make                        # gera together.elf
+  make clean; make EXTRA_CFLAGS=-DDIAG_MODE     # gera o ELF de diagnostico
+
+Os arquivos irx_*.c sao os modulos de USB/HD do ps2sdk convertidos com bin2c.

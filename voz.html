@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#120d09">
+<title>Together Play - Voz</title>
+<style>
+  :root { --bg:#120d09; --panel:#1c140e; --card:#2a1e14; --line:#4d3720; --acc:#ff8a1f; --txt:#f2eee8; --dim:#9f968b; --ok:#50d68a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+         min-height:100vh; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:16px 0 8px; }
+  .logo { width:28px; height:28px; border-radius:50%; background:var(--acc); }
+  h1 { font-size:20px; margin:0; }
+  .status { margin:8px 0 16px; padding:10px 14px; border-radius:14px; background:var(--panel); color:var(--dim); font-size:14px; }
+  .status b { color:var(--txt); }
+  .status.on { color:var(--ok); }
+  .room { font-size:13px; letter-spacing:.08em; color:var(--dim); text-transform:uppercase; margin:6px 0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(120px,1fr)); gap:12px; flex:1; align-content:start; }
+  .p { background:var(--card); border-radius:18px; padding:14px 8px; text-align:center; position:relative; }
+  .av { width:64px; height:64px; border-radius:50%; margin:0 auto 8px; background:var(--line); display:grid; place-items:center;
+        font-weight:700; font-size:26px; border:3px solid transparent; transition:box-shadow .12s, border-color .12s; }
+  .p.speaking .av { border-color:var(--ok); box-shadow:0 0 0 5px rgba(80,214,138,.25); }
+  .p.muted .name::after { content:" (mudo)"; color:var(--dim); }
+  .name { font-size:14px; word-break:break-word; }
+  .bar { display:flex; gap:12px; padding:14px 0 18px; position:sticky; bottom:0; background:linear-gradient(transparent, var(--bg) 30%); }
+  button { flex:1; border:0; border-radius:999px; padding:16px; font:inherit; font-weight:600; color:#fff; background:var(--card); }
+  button.main { background:var(--acc); }
+  button.off { background:#c0392b; }
+  button:disabled { opacity:.45; }
+  .hint { color:var(--dim); font-size:13px; margin:6px 0 0; }
+</style>
+</head>
+<body>
+<header><div class="logo"></div><h1>Together Play</h1></header>
+<div id="status" class="status">Conectando ao servidor...</div>
+<div class="room" id="room">Voz</div>
+<div class="grid" id="grid"></div>
+<p class="hint" id="hint">Mantenha esta página aberta: a chamada continua mesmo se o PS2 abrir um jogo.</p>
+<div class="bar">
+  <button id="mute" class="main" disabled>Silenciar</button>
+  <button id="leave" disabled>Sair da chamada</button>
+</div>
+<script>
+"use strict";
+const code = new URLSearchParams(location.search).get("c") || "";
+const $ = id => document.getElementById(id);
+const COLORS = ["#c0576b","#4a76d6","#56b06e","#a66ed2","#d6aa3c","#3caaaa","#d6603c","#7a8bd6"];
+let ws, me = 0, myName = "", stream = null, ctx = null, analyser = null, muted = false, speaking = false;
+let channelId = 0, wake = null, retry = 0;
+const peers = new Map();                 // uid -> {pc, name, audio, speaking}
+const names = new Map();                 // uid -> nome
+
+function setStatus(html, on) { const s = $("status"); s.innerHTML = html; s.className = "status" + (on ? " on" : ""); }
+
+function render() {
+  const g = $("grid"); g.innerHTML = "";
+  const all = [[me, myName || "Você", speaking, muted]];
+  peers.forEach((p, uid) => all.push([uid, p.name, p.speaking, p.muted]));
+  for (const [uid, name, sp, mu] of all) {
+    if (!channelId) break;
+    const d = document.createElement("div");
+    d.className = "p" + (sp ? " speaking" : "") + (mu ? " muted" : "");
+    const a = document.createElement("div"); a.className = "av"; a.style.background = COLORS[uid % COLORS.length];
+    a.textContent = (name || "?").trim().charAt(0).toUpperCase();
+    const n = document.createElement("div"); n.className = "name"; n.textContent = uid === me ? name + " (você)" : name;
+    d.append(a, n); g.append(d);
+  }
+}
+
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+async function getMic() {
+  if (stream) return stream;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    throw new Error("Este navegador só libera o microfone em páginas seguras (HTTPS).");
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  analyser = ctx.createAnalyser(); analyser.fftSize = 512;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize); let hold = 0;
+  setInterval(() => {                                     // detecta quando você está falando
+    if (!analyser) return;
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0; for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+    const loud = !muted && Math.sqrt(sum / buf.length) > 0.04;
+    if (loud) hold = 6; else if (hold > 0) hold--;
+    const now = hold > 0;
+    if (now !== speaking) { speaking = now; send({ t: "speaking", v: now }); render(); }
+  }, 80);
+  return stream;
+}
+
+function makePeer(uid, name, initiator) {
+  if (peers.has(uid)) return peers.get(uid);
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+  const p = { pc, name, speaking: false, muted: false, audio: new Audio() };
+  p.audio.autoplay = true;
+  peers.set(uid, p);
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.ontrack = e => { p.audio.srcObject = e.streams[0]; p.audio.play().catch(() => {}); };
+  pc.onicecandidate = e => { if (e.candidate) send({ t: "signal", to: uid, data: { ice: e.candidate } }); };
+  if (initiator) {
+    pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => send({ t: "signal", to: uid, data: { sdp: pc.localDescription } }));
+  }
+  render();
+  return p;
+}
+
+function dropPeer(uid) {
+  const p = peers.get(uid); if (!p) return;
+  try { p.pc.close(); } catch (e) {}
+  p.audio.srcObject = null; peers.delete(uid); render();
+}
+
+async function onSignal(from, data) {
+  const p = peers.get(from) || makePeer(from, names.get(from) || "Amigo", false);
+  if (data.sdp) {
+    await p.pc.setRemoteDescription(data.sdp);
+    if (data.sdp.type === "offer") {
+      const ans = await p.pc.createAnswer(); await p.pc.setLocalDescription(ans);
+      send({ t: "signal", to: from, data: { sdp: p.pc.localDescription } });
+    }
+  } else if (data.ice) {
+    try { await p.pc.addIceCandidate(data.ice); } catch (e) {}
+  }
+}
+
+function leaveLocal() {
+  peers.forEach((_, uid) => dropPeer(uid));
+  channelId = 0; speaking = false;
+  $("room").textContent = "Voz"; $("mute").disabled = true; $("leave").disabled = true;
+  setStatus("Conectado. Entre em um canal de voz no <b>PS2</b> para começar.", true);
+  render();
+}
+
+async function onMsg(m) {
+  if (m.t === "hello") { me = m.uid; myName = m.name; names.set(me, m.name); setStatus("Conectado como <b></b>. Entre em um canal de voz no <b>PS2</b>.", true);
+    $("status").querySelector("b").textContent = m.name; }
+  else if (m.t === "join") {
+    try { await getMic(); } catch (e) { setStatus("Sem microfone: " + e.message, false); return; }
+    channelId = m.cid; $("room").textContent = "Voz · " + m.channel;
+    $("mute").disabled = false; $("leave").disabled = false;
+    setStatus("Na chamada <b></b>. Você pode abrir um jogo no PS2.", true);
+    $("status").querySelector("b").textContent = m.channel;
+    for (const p of m.peers) { names.set(p.uid, p.name); makePeer(p.uid, p.name, true); }
+    if (navigator.wakeLock) navigator.wakeLock.request("screen").then(w => wake = w).catch(() => {});
+    render();
+  }
+  else if (m.t === "peer_join") { names.set(m.uid, m.name); if (stream) makePeer(m.uid, m.name, false); }
+  else if (m.t === "peer_leave") dropPeer(m.uid);
+  else if (m.t === "signal") onSignal(m.from, m.data);
+  else if (m.t === "leave") leaveLocal();
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  ws = new WebSocket(proto + location.host + "/ws?c=" + encodeURIComponent(code));
+  ws.onopen = () => { retry = 0; };
+  ws.onmessage = e => { try { onMsg(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+  ws.onclose = () => {
+    leaveLocal();
+    setStatus("Desconectado. Tentando de novo...", false);
+    setTimeout(connect, Math.min(8000, 1000 + 1000 * retry++));
+  };
+}
+
+$("mute").onclick = () => {
+  muted = !muted;
+  stream.getAudioTracks().forEach(t => t.enabled = !muted);
+  $("mute").textContent = muted ? "Ativar microfone" : "Silenciar";
+  $("mute").className = muted ? "off" : "main";
+  send({ t: "mute", v: muted }); render();
+};
+$("leave").onclick = () => { send({ t: "leave" }); leaveLocal(); };
+if (!code) setStatus("Código de pareamento ausente. Escaneie o QR Code de novo.", false); else connect();
+</script>
+</body>
+</html>
