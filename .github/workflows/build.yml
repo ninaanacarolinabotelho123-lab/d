@@ -1,5 +1,6 @@
-# Coloque este arquivo em: .github/workflows/build.yml
+# Salve como: .github/workflows/build.yml
 # Compila o Together Play para PS2 e gera os .elf (normal e diagnostico).
+# Acha sozinho a pasta que contem o Makefile, em qualquer lugar do repositorio.
 name: Build PS2 ELF
 
 on:
@@ -11,31 +12,42 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: ps2dev/ps2dev:latest   # toolchain oficial: ps2sdk + gsKit
-    defaults:
-      run:
-        working-directory: codigo-fonte   # pasta onde esta o Makefile
     steps:
       - name: Dependencias
-        working-directory: .
         run: apk add build-base git bash make
 
       - uses: actions/checkout@v4
 
+      - name: Achar a pasta do Makefile
+        run: |
+          DIR=""
+          for m in $(find . -name Makefile -not -path './.git/*'); do
+            if grep -q 'together.elf' "$m"; then DIR=$(dirname "$m"); break; fi
+          done
+          if [ -z "$DIR" ]; then
+            echo "Makefile do Together Play nao encontrado. Arquivos no repositorio:"
+            find . -not -path './.git/*' -type f | head -60
+            exit 1
+          fi
+          echo "Pasta do codigo: $DIR"
+          echo "SRC_DIR=$DIR" >> "$GITHUB_ENV"
+
       - name: Compilar together.elf
         run: |
+          cd "$SRC_DIR"
           make clean
           make -j$(nproc)
-          mkdir -p ../dist
-          cp together.elf ../dist/together.elf
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp together.elf "$GITHUB_WORKSPACE/dist/together.elf"
 
       - name: Compilar together_diagnostico.elf
         run: |
+          cd "$SRC_DIR"
           make clean
           make -j$(nproc) EXTRA_CFLAGS=-DDIAG_MODE
-          cp together.elf ../dist/together_diagnostico.elf
+          cp together.elf "$GITHUB_WORKSPACE/dist/together_diagnostico.elf"
 
       - name: Conferir
-        working-directory: .
         run: ls -l dist
 
       - uses: actions/upload-artifact@v4
