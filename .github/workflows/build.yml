@@ -1,0 +1,44 @@
+# Coloque este arquivo em: .github/workflows/build.yml
+# Compila o Together Play para PS2 e gera os .elf (normal e diagnostico).
+name: Build PS2 ELF
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest   # toolchain oficial: ps2sdk + gsKit
+    defaults:
+      run:
+        working-directory: codigo-fonte   # pasta onde esta o Makefile
+    steps:
+      - name: Dependencias
+        working-directory: .
+        run: apk add build-base git bash make
+
+      - uses: actions/checkout@v4
+
+      - name: Compilar together.elf
+        run: |
+          make clean
+          make -j$(nproc)
+          mkdir -p ../dist
+          cp together.elf ../dist/together.elf
+
+      - name: Compilar together_diagnostico.elf
+        run: |
+          make clean
+          make -j$(nproc) EXTRA_CFLAGS=-DDIAG_MODE
+          cp together.elf ../dist/together_diagnostico.elf
+
+      - name: Conferir
+        working-directory: .
+        run: ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: together-play-elf
+          path: dist/*.elf
