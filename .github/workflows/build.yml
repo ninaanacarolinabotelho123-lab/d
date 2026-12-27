@@ -1,56 +1,60 @@
-# Salve como: .github/workflows/build.yml
-# Compila o Together Play para PS2 e gera os .elf (normal e diagnostico).
-# Acha sozinho a pasta que contem o Makefile, em qualquer lugar do repositorio.
-name: Build PS2 ELF
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
+# Compila o project_station.elf (cliente PS2 do Project Station).
+name: build-station
+on: [push, workflow_dispatch]
 
 jobs:
-  build:
+  elf:
     runs-on: ubuntu-latest
-    container: ps2dev/ps2dev:latest   # toolchain oficial: ps2sdk + gsKit
+    env:
+      PS2DEV: ${{ github.workspace }}/../ps2dev
+      PS2SDK: ${{ github.workspace }}/../ps2dev/ps2sdk
+      GSKIT: ${{ github.workspace }}/../ps2dev/gsKit
     steps:
-      - name: Dependencias
-        run: apk add build-base git bash make
-
       - uses: actions/checkout@v4
 
-      - name: Achar a pasta do Makefile
+      - name: Achar o projeto
         run: |
-          DIR=""
-          for m in $(find . -name Makefile -not -path './.git/*'); do
-            if grep -q 'together.elf' "$m"; then DIR=$(dirname "$m"); break; fi
-          done
-          if [ -z "$DIR" ]; then
-            echo "Makefile do Together Play nao encontrado. Arquivos no repositorio:"
-            find . -not -path './.git/*' -type f | head -60
+          achar() { grep -rl --include=Makefile 'project_station.elf' . | head -n1; }
+          F=$(achar || true)
+          if [ -z "$F" ]; then
+            find . -name '*.zip' -not -path './.git/*' | while read -r z; do
+              if unzip -l "$z" | grep -q 'ps2/main.cpp'; then
+                unzip -q -o "$z" -d _projeto
+              fi
+            done
+            F=$(achar || true)
+          fi
+          if [ -z "$F" ]; then
+            echo "::error::Projeto não encontrado. Envie o project_station_fotos.zip ao repositório."
+            find . -maxdepth 3 -not -path './.git*'
             exit 1
           fi
-          echo "Pasta do codigo: $DIR"
-          echo "SRC_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "SRC=$(cd "$(dirname "$F")" && pwd)" >> "$GITHUB_ENV"
 
-      - name: Compilar together.elf
+      - name: Toolchain PS2DEV
         run: |
-          cd "$SRC_DIR"
-          make clean
-          make -j$(nproc)
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp together.elf "$GITHUB_WORKSPACE/dist/together.elf"
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
+          curl -fsSL https://github.com/ps2dev/ps2dev/releases/download/latest/ps2dev-ubuntu-latest.tar.gz | tar -xz -C ..
+          echo "$PS2DEV/bin" >> "$GITHUB_PATH"
+          echo "$PS2DEV/ee/bin" >> "$GITHUB_PATH"
+          echo "$PS2DEV/iop/bin" >> "$GITHUB_PATH"
+          echo "$PS2SDK/bin" >> "$GITHUB_PATH"
 
-      - name: Compilar together_diagnostico.elf
+      - name: Corrigir includes de rede
         run: |
-          cd "$SRC_DIR"
-          make clean
-          make -j$(nproc) EXTRA_CFLAGS=-DDIAG_MODE
-          cp together.elf "$GITHUB_WORKSPACE/dist/together_diagnostico.elf"
+          cd "$SRC"
+          if ! grep -q 'arpa/inet.h' main.cpp; then
+            sed -i 's/\r$//' main.cpp
+            sed -i 's/^#include <netman.h>$/extern "C" {\n#include <netman.h>/' main.cpp
+            sed -i 's/^#include <ps2ip.h>$/#include <ps2ip.h>\n}\n#include <arpa\/inet.h>/' main.cpp
+          fi
 
-      - name: Conferir
-        run: ls -l dist
+      - name: Compilar o ELF
+        run: make -C "$SRC"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: together-play-elf
-          path: dist/*.elf
+          name: project-station-ps2
+          path: ${{ env.SRC }}/project_station.elf
+          if-no-files-found: error
